@@ -579,8 +579,8 @@ export class WebGraphicsBatch implements IBatch2DProvider {
     }
 
     private _getRetainedTexture(head: IPrimitiveRenderElement2D, context: BaseBatchContext): BaseTexture {
-        const headIsUnit = head._graphicsBatchEntry instanceof WebGraphicsRenderUnit || !!(head as any)._gpuQuad;
-        const srcIsUnit = context.primitiveSource._graphicsBatchEntry instanceof WebGraphicsRenderUnit || !!(context.primitiveSource as any)._gpuQuad;
+        const headIsUnit = head._graphicsBatchEntry instanceof WebGraphicsRenderUnit || !!(head as any)._gpuQuad || !!(head as any)._gpuStream;
+        const srcIsUnit = context.primitiveSource._graphicsBatchEntry instanceof WebGraphicsRenderUnit || !!(context.primitiveSource as any)._gpuQuad || !!(context.primitiveSource as any)._gpuStream;
         if (!headIsUnit || !srcIsUnit
             || (context.typeKey & (ShaderDefines2D.TYPEKEY_CUSTOM_MATERIAL | ShaderDefines2D.DEFINE_BIT_VERTEX_SIZE))
             || head.materialShaderData || head.subShader !== Shader2D.graphicsShader?.getSubShaderAt(0))
@@ -684,8 +684,8 @@ export class WebGraphicsBatch implements IBatch2DProvider {
 
     private merge(elementArray: Array<IPrimitiveRenderElement2D>, start: number, end: number, batchContext: BaseBatchContext, indice?: Int16Array): IPrimitiveRenderElement2D {
         const head = elementArray[indice !== undefined ? indice[start] : start];
-        // WebGPU compute-expanded SingleQuad fast path: zero BatchBuffer.add / index copying!
-        if ((head as any)._gpuQuad) {
+        // WebGPU compute-expanded SingleQuad / CommandStream fast path: zero BatchBuffer.add / index copying!
+        if ((head as any)._gpuQuad || (head as any)._gpuStream) {
             const staticBatchRenderElement = this._takeBatchElement(head, batchContext);
             const batchedGeometry = staticBatchRenderElement.geometry;
             if (this._retainElements)

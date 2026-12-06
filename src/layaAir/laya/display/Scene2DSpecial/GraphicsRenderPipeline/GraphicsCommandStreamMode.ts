@@ -43,6 +43,8 @@ export class GraphicsCommandStreamMode {
    private _spriteOp: IGraphicsTextureQuadOp2D = null;
    private _spriteOpIndex: number = -1;
    private _ownerDependencyMask: GraphicsOwnerTransformDependency = GraphicsOwnerTransformDependency.None;
+   private _gpuStreamState: any = null;
+   private _gpuStreamActive: boolean = false;
    constructor(private _renderer: GraphicsRenderer, handleControlBuffer: ArrayBuffer) {
       this._dataHandle = LayaGL.render2DRenderPassFactory.createGraphicsCommandStreamDataHandle();
       this._dataHandle.setGraphicsHandleUpdateBuffer(handleControlBuffer);
@@ -338,6 +340,34 @@ export class GraphicsCommandStreamMode {
       let host = this._renderer;
       let owner = host.owner;
       let graphics = host.graphics;
+      // WebGPU-only compute-expanded CommandStream fast path (DrawTextureCmd/DrawImageCmd lists):
+      // bypasses compileCommand, GraphicsOp2D, syncGraphicsOps, and BatchBuffer.add completely.
+      const gpuQuad: any = (globalThis as any).WebGPUQuadComputeBatch;
+      if (gpuQuad && gpuQuad.isAvailable() && graphics && !owner._texture && !owner.material) {
+         const cmds = graphics.cmds;
+         if (cmds.length === 0 && this._gpuStreamActive) {
+            gpuQuad.clearCmdStream(owner._struct, this._gpuStreamState);
+            this._ownerDependencyMask = GraphicsOwnerTransformDependency.None;
+            return;
+         }
+         if (cmds.length >= 2) {
+            const st = gpuQuad.buildCmdStream(owner._struct, cmds, this._gpuStreamState);
+            if (st) {
+               if (!this._gpuStreamActive) {
+                  if (this.ops.length > 0) this.clear(false);
+                  this._dataHandle.deactivateGraphicsOps();
+                  this._gpuStreamActive = true;
+               }
+               this._gpuStreamState = st;
+               this._ownerDependencyMask = GraphicsOwnerTransformDependency.None;
+               return;
+            }
+         }
+      }
+      if (this._gpuStreamActive) {
+         this._gpuStreamActive = false;
+         gpuQuad?.clearCmdStream(owner._struct, this._gpuStreamState);
+      }
       this._prepareTextureIndex(this.ops.length > 0);
       this._beginRebuild();
       host._syncGraphicsOwnerSize();
@@ -427,6 +457,10 @@ export class GraphicsCommandStreamMode {
       }
    }
    clear(releaseHandle: boolean = false): void {
+      if (this._gpuStreamActive) {
+         this._gpuStreamActive = false;
+         (globalThis as any).WebGPUQuadComputeBatch?.clearCmdStream(this._renderer?.owner?._struct, this._gpuStreamState);
+      }
       this._clearCommandTextures();
       this.clearSpriteTextureDependency();
       for (let i = 0, n = this.ops.length; i < n; i++)
@@ -441,10 +475,18 @@ export class GraphicsCommandStreamMode {
       this.clearSpriteTextureDependency();
    }
    deactivate(): void {
+      if (this._gpuStreamActive) {
+         this._gpuStreamActive = false;
+         (globalThis as any).WebGPUQuadComputeBatch?.clearCmdStream(this._renderer?.owner?._struct, this._gpuStreamState);
+      }
       this._dataHandle.deactivateGraphicsOps();
    }
    destroy(): void {
       this.clear();
+      if (this._gpuStreamState) {
+         (globalThis as any).WebGPUQuadComputeBatch?.destroyCmdStream(this._gpuStreamState);
+         this._gpuStreamState = null;
+      }
       this._dataHandle.destroy();
       this._dataHandle = null;
       this._renderer = null;
