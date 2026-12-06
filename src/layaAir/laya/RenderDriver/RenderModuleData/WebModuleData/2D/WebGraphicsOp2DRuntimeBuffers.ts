@@ -290,6 +290,7 @@ export class WebGraphicsOpVIStore {
         this._indexBuffer.indexType = GraphicsDefines.GRAPHICS_INDEX_FORMAT;
         this._wholeIndex = new Web2DGraphicsIndexBuffer();
         this._wholeIndex.buffer = this._indexBuffer;
+        this._wholeIndex._isDeferredSourceIndex = true;
 
         this._bufferState = LayaGL.renderDeviceFactory.createBufferState();
         this._vertexBuffer.vertexDeclaration = GraphicsDefines.vertexDeclarition;
@@ -414,7 +415,7 @@ export class WebGraphicsOpVIStore {
 
 /** @internal */
 export class WebGraphicsOpVIStorePool {
-    private static readonly _defaultVertexBlocks: number = 4096 / GRAPHICS_INFO_VERTEX_BLOCK_SIZE;
+    private static readonly _defaultVertexBlocks: number = 16384 / GRAPHICS_INFO_VERTEX_BLOCK_SIZE;
     private static _stores: WebGraphicsOpVIStore[] = [];
     private static _preferredStore: WebGraphicsOpVIStore = null;
     private static _allocateMissCount: number = 0;

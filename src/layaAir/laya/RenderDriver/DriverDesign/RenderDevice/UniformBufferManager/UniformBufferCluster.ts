@@ -90,10 +90,15 @@ export class UniformBufferCluster {
         const oldBuffer = this.buffer;
         this.buffer = this.manager.createGPUBuffer(this._totalSize, null, this.data);
         this.manager.retireBuffer(oldBuffer);
+        this._onBufferReplaced();
         //通知所有使用者
         this._blocks.forEach(block => block && block.onRelocated('expand'));
         this.manager._notifyBufferResourceChange();
         return true;
+    }
+
+    /** Subclass hook invoked whenever the backing GPU buffer handle is replaced or cleared. */
+    protected _onBufferReplaced(): void {
     }
 
     /**
@@ -307,6 +312,8 @@ export class UniformBufferCluster {
         this._needUpload.fill(false);
         this._dirtyStartIndex = -1;
         this._dirtyEndIndex = -1;
+        this._onBufferReplaced();
+        this.manager._notifyBufferResourceChange();
     }
 
     /**

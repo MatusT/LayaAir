@@ -286,7 +286,7 @@ export class WebRender2DPass implements IRender2DPass {
          }
          WebRender2DPass._pendingCleanup.add(this);
 
-         WebRender2DPass.uploadBuffer();
+         WebRender2DPass.uploadBuffer(this._renderElements);
          context.drawRenderElementList(this._renderElements);
 
          if (this._mask) {
@@ -294,6 +294,7 @@ export class WebRender2DPass implements IRender2DPass {
             if (renderMask) {
                renderMask._handleInterData();
                renderMask.renderUpdate(context);
+               WebRender2DPass.uploadSourceIndexForElement(renderMask.renderElements[0]);
                context.drawRenderElementOne(renderMask.renderElements[0]);
             }
          }
@@ -312,7 +313,7 @@ export class WebRender2DPass implements IRender2DPass {
             }
          });
 
-         WebRender2DPass.uploadBuffer();
+         WebRender2DPass.uploadBuffer(this._renderElements);
          context.drawRenderElementList(this._renderElements);
       }
 
@@ -488,13 +489,36 @@ export class WebRender2DPass implements IRender2DPass {
       return true;
    }
 
+   private static _deferredSourceIndexBuffers: Set<Web2DGraphicWholeBuffer> = new Set();
+
    static setBuffer(buffer: Web2DGraphicWholeBuffer): void {
+      if (buffer._isDeferredSourceIndex) {
+         WebRender2DPass._deferredSourceIndexBuffers.add(buffer);
+         return;
+      }
       if (buffer._inPass) return;
       buffer._inPass = true;
       WebRender2DPass.buffers.add(buffer);
    }
 
-   static uploadBuffer(): void {
+   static uploadSourceIndexForElement(element: IRenderElement2D): void {
+      const deferred = WebRender2DPass._deferredSourceIndexBuffers;
+      if (deferred.size === 0 || !element)
+         return;
+      const ib = (element.geometry?.bufferState as any)?._bindedIndexBuffer;
+      if (!ib)
+         return;
+      deferred.forEach(buf => {
+         if (!buf.buffer) {
+            deferred.delete(buf);
+         } else if (buf.buffer === ib) {
+            buf._upload();
+            deferred.delete(buf);
+         }
+      });
+   }
+
+   static uploadBuffer(renderElements?: FastSinglelist<IRenderElement2D>): void {
       if (WebRender2DPass.buffers.length > 0) {
          let elements = WebRender2DPass.buffers.elements;
          for (let i = 0, n = WebRender2DPass.buffers.length; i < n; i++) {
@@ -503,6 +527,32 @@ export class WebRender2DPass implements IRender2DPass {
             buffer._inPass = false;
          }
          WebRender2DPass.buffers.length = 0;
+      }
+
+      const deferred = WebRender2DPass._deferredSourceIndexBuffers;
+      if (deferred.size > 0) {
+         if (!renderElements) {
+            deferred.forEach(buf => { if (buf.buffer) buf._upload(); });
+            deferred.clear();
+            return;
+         }
+         const els = renderElements.elements;
+         const len = renderElements.length;
+         deferred.forEach(buf => {
+            const targetIB = buf.buffer;
+            if (!targetIB) {
+               deferred.delete(buf);
+               return;
+            }
+            for (let i = 0; i < len; i++) {
+               const bs = els[i].geometry?.bufferState as any;
+               if (bs && bs._bindedIndexBuffer === targetIB) {
+                  buf._upload();
+                  deferred.delete(buf);
+                  break;
+               }
+            }
+         });
       }
    }
 

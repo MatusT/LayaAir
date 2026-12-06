@@ -12,6 +12,8 @@ export abstract class Web2DGraphicWholeBuffer {
     arrayBuffer: ArrayBuffer;
     _needResetData: boolean;
     _inPass: boolean;
+    /** True for VIStore source index buffers that only need uploading if an unbatched sourceGeometry is drawn. */
+    _isDeferredSourceIndex: boolean = false;
 
     protected _num: number = 0;
     /** @internal */
@@ -101,6 +103,9 @@ export abstract class Web2DGraphicWholeBuffer {
 }
 
 export class Web2DGraphicsVertexBuffer extends Web2DGraphicWholeBuffer {
+    private static readonly _PAGE_FLOAT_SHIFT: number = 8; // 256 floats = 1024 bytes (4 quads) per dirty page
+    private static readonly _PAGE_BYTES: number = 256 * 4;
+    private static readonly _MAX_COALESCE_GAP_PAGES: number = 0; // only merge contiguous dirty 1 KB pages
 
     declare buffer: IVertexBuffer;
 
@@ -109,6 +114,52 @@ export class Web2DGraphicsVertexBuffer extends Web2DGraphicWholeBuffer {
     declare _first: Web2DGraphic2DVertexDataView;
     /** @internal */
     declare _last: Web2DGraphic2DVertexDataView;
+
+    private _dirtyPages: Uint32Array = new Uint32Array(0);
+    private _pageCount: number = 0;
+    private _dirtyMinPage: number = 0x7fffffff;
+    private _dirtyMaxPage: number = -1;
+
+    private _markDirtyFloatRange(startFloat: number, endFloat: number): void {
+        if (endFloat <= startFloat || this._pageCount === 0)
+            return;
+        let firstPage = startFloat >>> Web2DGraphicsVertexBuffer._PAGE_FLOAT_SHIFT;
+        let lastPage = (endFloat - 1) >>> Web2DGraphicsVertexBuffer._PAGE_FLOAT_SHIFT;
+        if (lastPage >= this._pageCount)
+            lastPage = this._pageCount - 1;
+        if (firstPage < 0)
+            firstPage = 0;
+        const words = this._dirtyPages;
+        for (let p = firstPage; p <= lastPage; p++) {
+            words[p >>> 5] |= 1 << (p & 31);
+        }
+        if (firstPage < this._dirtyMinPage)
+            this._dirtyMinPage = firstPage;
+        if (lastPage > this._dirtyMaxPage)
+            this._dirtyMaxPage = lastPage;
+    }
+
+    private _clearDirtyPages(): void {
+        if (this._dirtyMinPage <= this._dirtyMaxPage) {
+            const words = this._dirtyPages;
+            const minWord = this._dirtyMinPage >>> 5;
+            const maxWord = this._dirtyMaxPage >>> 5;
+            for (let w = minWord; w <= maxWord; w++) {
+                words[w] = 0;
+            }
+        }
+        this._dirtyMinPage = 0x7fffffff;
+        this._dirtyMaxPage = -1;
+    }
+
+    override _modifyOneView(view: Web2DGraphicsBufferDataView): void {
+        this._markDirtyFloatRange(view.start, view.start + view.length);
+    }
+
+    override removeDataView(view: Web2DGraphicsBufferDataView): void {
+        super.removeDataView(view);
+        this._markDirtyFloatRange(view.start, view.start + view.length);
+    }
 
     //所有的DataView
     resetData(byteLength: number) {
@@ -119,6 +170,15 @@ export class Web2DGraphicsVertexBuffer extends Web2DGraphicWholeBuffer {
             newData.set(this._dataView);
         }
         this._dataView = newData;
+        this._pageCount = Math.ceil(byteLength / Web2DGraphicsVertexBuffer._PAGE_BYTES);
+        const wordCount = (this._pageCount + 31) >>> 5;
+        if (this._dirtyPages.length < wordCount) {
+            this._dirtyPages = new Uint32Array(wordCount);
+        } else {
+            this._dirtyPages.fill(0);
+        }
+        this._dirtyMinPage = 0x7fffffff;
+        this._dirtyMaxPage = -1;
         this._needResetData = true;
     }
 
@@ -132,9 +192,45 @@ export class Web2DGraphicsVertexBuffer extends Web2DGraphicWholeBuffer {
 
             this.buffer.setData(this.arrayBuffer, 0, 0, this.arrayBuffer.byteLength);
             this._needResetData = false;
-        } else {
-            if (this._updateRange.y <= this._updateRange.x) return;
-            this.buffer.setData(this.arrayBuffer, this._updateRange.x * 4, this._updateRange.x * 4, (this._updateRange.y - this._updateRange.x) * 4);
+            this._clearDirtyPages();
+        } else if (this._dirtyMinPage <= this._dirtyMaxPage) {
+            const words = this._dirtyPages;
+            const minPage = this._dirtyMinPage;
+            const maxPage = this._dirtyMaxPage;
+            const byteLen = this.arrayBuffer.byteLength;
+            const pageBytes = Web2DGraphicsVertexBuffer._PAGE_BYTES;
+            const maxGap = Web2DGraphicsVertexBuffer._MAX_COALESCE_GAP_PAGES;
+
+            let p = minPage;
+            while (p <= maxPage) {
+                // Skip clean pages.
+                while (p <= maxPage && ((words[p >>> 5] & (1 << (p & 31))) === 0)) {
+                    p++;
+                }
+                if (p > maxPage)
+                    break;
+                const runStart = p;
+                let runEnd = p;
+                let cleanGap = 0;
+                p++;
+                while (p <= maxPage) {
+                    if ((words[p >>> 5] & (1 << (p & 31))) !== 0) {
+                        runEnd = p;
+                        cleanGap = 0;
+                    } else {
+                        cleanGap++;
+                        if (cleanGap > maxGap)
+                            break;
+                    }
+                    p++;
+                }
+                const byteStart = runStart * pageBytes;
+                let byteEnd = (runEnd + 1) * pageBytes;
+                if (byteEnd > byteLen)
+                    byteEnd = byteLen;
+                this.buffer.setData(this.arrayBuffer, byteStart, byteStart, byteEnd - byteStart);
+            }
+            this._clearDirtyPages();
         }
         this._updateRange.setValue(100000000, -100000000);
     }

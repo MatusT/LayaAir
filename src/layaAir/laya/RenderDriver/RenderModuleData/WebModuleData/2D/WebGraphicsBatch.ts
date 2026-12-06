@@ -681,7 +681,11 @@ export class WebGraphicsBatch implements IBatch2DProvider {
     private merge(elementArray: Array<IPrimitiveRenderElement2D>, start: number, end: number, batchContext: BaseBatchContext, indice?: Int16Array): IPrimitiveRenderElement2D {
         if (start === end) {
             let element = elementArray[indice !== undefined ? indice[start] : start];
-            return element;
+            // Route even single-element Graphics units through BatchBuffer so all 2D primitives share
+            // one index buffer and VIStore._wholeIndex never needs to rebuild/upload for batched passes.
+            if (element._index == null) {
+                return element;
+            }
         }
 
         const head = elementArray[indice !== undefined ? indice[start] : start];
