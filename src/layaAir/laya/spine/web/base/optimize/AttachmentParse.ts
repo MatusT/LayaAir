@@ -106,6 +106,9 @@ export class AttachmentParse {
      */
     bones: Set<number> = new Set<number>();
 
+    /** @internal Overflow bone weights beyond 4/vertex ([vertIdx, x, y, weight, boneIndex, ...]) for WebGPU compute skinning. */
+    extraBoneWeights: number[] | null = null;
+
     /**
      * @en Initializes the attachment parser with the given parameters.
      * @param attachment The spine attachment to parse.
@@ -205,6 +208,11 @@ export class AttachmentParse {
 
                     if(result.length > needPoint) {
                         this.vertexBones = Math.max(this.vertexBones ,result.length);
+                        if (!this.extraBoneWeights) this.extraBoneWeights = [];
+                        for (let ei = needPoint; ei < result.length; ei++) {
+                            let ev = result[ei];
+                            this.extraBoneWeights.push(w, ev[0], ev[1], ev[2], ev[3]);
+                        }
                         result.length = needPoint;
                         this.isNormalRender = true;
                     }

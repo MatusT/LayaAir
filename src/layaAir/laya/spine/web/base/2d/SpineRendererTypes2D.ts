@@ -1,5 +1,11 @@
 
 import { IRenderStruct2D } from "../../../../RenderDriver/RenderModuleData/Design/2D/IRenderStruct2D";
+import { IRenderGeometryElement } from "../../../../RenderDriver/DriverDesign/RenderDevice/IRenderGeometryElement";
+import { LayaGL } from "../../../../layagl/LayaGL";
+import { DrawType } from "../../../../RenderEngine/RenderEnum/DrawType";
+import { IndexFormat } from "../../../../RenderEngine/RenderEnum/IndexFormat";
+import { MeshTopology } from "../../../../RenderEngine/RenderEnum/RenderPologyMode";
+import { Material } from "../../../../resource/Material";
 import { BakedSpineRenderer, StandardSpineRenderer } from "../optimize/SpineRendererTypes";
 import { BaseRender2DType } from "../../../../display/SpriteConst";
 import { SpineShaderInit } from "../../../shader/SpineShaderInit";
@@ -8,6 +14,8 @@ import { SpineOptimizeRender2D } from "./SpineOptimizeRender2D";
 import { ISpineRenderDataHandle } from "../../../interface/ISpineRenderDataHandle";
 import { Matrix } from "../../../../maths/Matrix";
 import { Vector2 } from "../../../../maths/Vector2";
+import { MultiRenderData } from "../buffer/MultiRenderData";
+import { ComputeSpineRecord, WebGPUSpineComputeSkin } from "./batch/WebGPUSpineComputeSkin";
 
 
 export class BakedSpine2DRenderer extends BakedSpineRenderer {
@@ -48,6 +56,15 @@ export class StandardSpine2DRenderer extends StandardSpineRenderer{
 
     normalUpdater: Spine2DNormalRenderUpdater;
 
+    private _computeActive: boolean = false;
+    private _computeNeedUpdate: boolean = false;
+    private _computeLastFrame: number = -1;
+    private _computeMultiData: MultiRenderData = null;
+    private _computeMatVersion: number = -1;
+    private _computeSubMeshes: IRenderGeometryElement[] = [];
+    private _computeMaterials: Material[] = [];
+    private _computeRecord: ComputeSpineRecord = null;
+
     /**
      * @en Create a new instance of SpineBaseRenderer.
      * @param struct The render struct.
@@ -69,6 +86,9 @@ export class StandardSpine2DRenderer extends StandardSpineRenderer{
     }
 
     leave() {
+        this._computeActive = false;
+        this._computeMultiData = null;
+        this._computeLastFrame = -1;
         super.leave();
         this._struct.renderType = BaseRender2DType.spine;
         this._shaderData.removeDefine(SpineShaderInit.SPINE_NORMAL_2D);
@@ -86,7 +106,7 @@ export class StandardSpine2DRenderer extends StandardSpineRenderer{
             matrix.ty += matrix.b * offset.x + matrix.d * offset.y;
         }
         (this._struct.renderDataHandler as ISpineRenderDataHandle).renderMatrixVersion = this._struct.getRenderMatrixVersion();
-        if (applyToViews) {
+        if (applyToViews && !this._computeActive) {
             this.normalUpdater.applyRenderMatrixToViews();
         }
     }
@@ -107,11 +127,81 @@ export class StandardSpine2DRenderer extends StandardSpineRenderer{
         let skinData = this.updater?.currentData;
 
         // Keep the final traversal matrix on the updater. The normal vertex
-        // writer fuses this matrix into its existing append loop.
+        // writer (or WebGPU compute skinner) reads this matrix directly.
         let handle = this._struct.renderDataHandler as ISpineRenderDataHandle;
         let matrixVersion = this._struct.getRenderMatrixVersion();
         if (matrixVersion < 0 || handle.renderMatrixVersion !== matrixVersion) {
             this.updateRenderMatrix(this._struct.renderMatrix, handle.offset, false);
+        }
+
+        // WebGPU-only compute-shader Spine skinning fast path:
+        // skips CPU computeWorldVertices + SpineWholeBuffer rebuild completely.
+        if (WebGPUSpineComputeSkin.canComputeSkin(this.updater)) {
+            const resolved = WebGPUSpineComputeSkin.resolveFrameData(this.updater, curTime, this._computeLastFrame);
+            if (resolved) {
+                const srcMesh = WebGPUSpineComputeSkin.getOrUploadSrcMesh(skinData.vb);
+                if (srcMesh) {
+                    const { frame, frameData } = resolved;
+                    this._computeLastFrame = frame;
+                    const mulit = frameData.mulitRenderData;
+                    let rec = this._computeRecord;
+                    if (!rec) {
+                        rec = {
+                            srcMesh,
+                            vb: skinData.vb,
+                            ib: frameData.ib,
+                            mulitRenderData: mulit,
+                            skeleton: this._skeleton,
+                            matrix: this.normalUpdater.matrix,
+                            offsetX,
+                            offsetY,
+                            scheduledGen: -1,
+                            scheduledDstVertOff: 0,
+                        };
+                        this._computeRecord = rec;
+                    } else {
+                        rec.srcMesh = srcMesh;
+                        rec.vb = skinData.vb;
+                        rec.ib = frameData.ib;
+                        rec.mulitRenderData = mulit;
+                        rec.skeleton = this._skeleton;
+                        rec.matrix = this.normalUpdater.matrix;
+                        rec.offsetX = offsetX;
+                        rec.offsetY = offsetY;
+                    }
+
+                    const matVer = this.updater.materialCacheVersion;
+                    if (!this._computeActive || this._computeMultiData !== mulit || this._computeMatVersion !== matVer) {
+                        this._computeActive = true;
+                        this._computeMultiData = mulit;
+                        this._computeMatVersion = matVer;
+                        const rds = mulit.renderData;
+                        const n = rds.length;
+                        this._computeMaterials.length = n;
+                        for (let i = 0; i < n; i++) {
+                            const rd = rds[i];
+                            this._computeMaterials[i] = this.updater.owner._getMaterialByName(rd.textureName, rd.blendMode);
+                            let geo = this._computeSubMeshes[i];
+                            if (!geo) {
+                                geo = LayaGL.renderDeviceFactory.createRenderGeometryElement(MeshTopology.Triangles, DrawType.DrawElement);
+                                geo.indexFormat = IndexFormat.UInt16;
+                                this._computeSubMeshes[i] = geo;
+                            }
+                            WebGPUSpineComputeSkin.registerTag(geo, rec, i);
+                        }
+                        this._computeSubMeshes.length = n;
+                        this._computeNeedUpdate = true;
+                    }
+                    return;
+                }
+            }
+        }
+
+        if (this._computeActive) {
+            this._computeActive = false;
+            this._computeMultiData = null;
+            this._computeLastFrame = -1;
+            this.normalUpdater.needUpdate = true;
         }
 
         if (skinData && !this.updater.owner._hasExternalSkin
@@ -134,6 +224,13 @@ export class StandardSpine2DRenderer extends StandardSpineRenderer{
      * @param optimizeRender BaseOptimizeRender 实例。
      */
     afterRender(optimizeRender: SpineOptimizeRender2D): void {
+        if (this._computeActive) {
+            if (this._computeNeedUpdate) {
+                optimizeRender._updateRenderElements(this._computeSubMeshes, this._computeMaterials);
+                this._computeNeedUpdate = false;
+            }
+            return;
+        }
         if (this.normalUpdater.needUpdate) {
             optimizeRender._updateRenderElements(this.normalUpdater.subMeshes, this.normalUpdater.materials);
             this.normalUpdater.needUpdate = false;
@@ -141,6 +238,14 @@ export class StandardSpine2DRenderer extends StandardSpineRenderer{
     }
 
     destroy(): void {
+        this._computeActive = false;
+        this._computeMultiData = null;
+        for (let i = 0; i < this._computeSubMeshes.length; i++) {
+            this._computeSubMeshes[i]?.destroy();
+        }
+        this._computeSubMeshes.length = 0;
+        this._computeMaterials.length = 0;
+        this._computeRecord = null;
         this._shaderData.removeDefine(SpineShaderInit.SPINE_NORMAL_2D);
         super.destroy();
     }

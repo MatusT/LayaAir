@@ -615,7 +615,14 @@ export abstract class BaseOptimizeRender implements ISpineRender {
             this._sequenceFallbackWarnings.add(skinAttach.index);
             console.warn(`Spine: skin "${skinAttach.name}" contains Sequence attachments; falling back to CPU rendering.`);
         }
-        if (!isNormalRender && (this.mode === ESpineRenderMode.Optimize || this.mode === ESpineRenderMode.Bake)) {
+        const computeSkin: any = !this.is3D && !isNormalRender && !this._hasExternalSkin && !currentAnimator.hasVertexAnimation
+            && !skinAttach.hasSequence
+            && (skinAttach.type === ESpineRenderType.boneGPU || skinAttach.type === ESpineRenderType.rigidBody)
+            && !(this.bakeData && this.bakeData.aniOffsetMap[animationName] != undefined)
+            && (globalThis as any).WebGPUSpineComputeSkin;
+        if (computeSkin && computeSkin.isAvailable() && SpineConst.ENABLE_WEB_BATCH) {
+            this.renderProxy = this.renderProxyMap.get(ERenderProxyType.RenderNormal);
+        } else if (!isNormalRender && (this.mode === ESpineRenderMode.Optimize || this.mode === ESpineRenderMode.Bake)) {
 
             if (skinAttach.vertexBones > 4) {
                 console.warn(`Spine: skin "${skinAttach.name}" has up to ${skinAttach.vertexBones} bones per vertex, exceeding the FastRender limit of 4; rendering may be incorrect.`);

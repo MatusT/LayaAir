@@ -15,6 +15,7 @@ import { SpineBufferView } from "./SpineBufferDataView";
 import { SpineWholeBuffer } from "./SpineWholeBuffer";
 import { Spine2DNormalRenderUpdater } from "../Spine2DNormalRenderUpdater";
 import { WebSpineRenderDataHandle } from "../../../../handle/WebSpineRenderDataHandle";
+import { WebGPUSpineComputeSkin } from "./WebGPUSpineComputeSkin";
 
 /**
  * @en Spine batch context to track batch state and avoid GC
@@ -170,6 +171,47 @@ export class SpineNormalBatch implements IBatch2DProvider {
             return;
         }
 
+        let elementArray = list.elements;
+        let ctx = this._context;
+
+        // WebGPU compute-skinned Spine fast path: merges contiguous compatible compute elements
+        // (and cleanly delegates any non-compute elements to the existing CPU SpineNormalBatch path).
+        if (WebGPUSpineComputeSkin.isAvailable()) {
+            let i = start;
+            while (i <= end) {
+                const el = elementArray[i];
+                if (WebGPUSpineComputeSkin.getTag(el.geometry)) {
+                    ctx.setHead(el);
+                    let j = i;
+                    while (j + 1 <= end
+                        && WebGPUSpineComputeSkin.getTag(elementArray[j + 1].geometry)
+                        && ctx.isCompatible(elementArray[j + 1])) {
+                        j++;
+                    }
+                    if (!WebGPUSpineComputeSkin.emitBatch(list, elementArray, i, j, () => {
+                        const be = SpineNormalBatch._pool.take();
+                        this._merged[this._mergedCount++] = be;
+                        return be;
+                    })) {
+                        for (let k = i; k <= j; k++) list.add(elementArray[k]);
+                    }
+                    i = j + 1;
+                } else {
+                    let j = i;
+                    while (j + 1 <= end && !WebGPUSpineComputeSkin.getTag(elementArray[j + 1].geometry)) {
+                        j++;
+                    }
+                    this._batchCpuNormal(list, i, j);
+                    i = j + 1;
+                }
+            }
+            return;
+        }
+
+        this._batchCpuNormal(list, start, end);
+    }
+
+    private _batchCpuNormal(list: FastSinglelist<IRenderElement2D>, start: number, end: number): void {
         let elementArray = list.elements;
         let ctx = this._context;
 
@@ -358,6 +400,9 @@ export class SpineNormalBatch implements IBatch2DProvider {
      * @zh 为新帧重置批次状态
      */
     reset(): void {
+        if (WebGPUSpineComputeSkin.isAvailable()) {
+            WebGPUSpineComputeSkin.beginBatchFrame();
+        }
         // Recycle retired buffers only after their views have naturally moved
         // away. Static/singleton Spine elements can keep rendering from the
         // previous batch buffer without a full restore to the global buffers.
