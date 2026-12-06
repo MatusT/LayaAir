@@ -205,7 +205,8 @@ export class UniformBufferCluster {
     }
 
     /**
-     * 将首个脏块到最后一个脏块之间的数据一次性上传，以额外带宽换取更少的 writeBuffer 调用。
+     * 将脏块合并上传：相邻脏块之间空隙不超过 maxGap 个块时合并为一次 writeBuffer，
+     * 空隙更大时拆分上传，避免跨越整块 64KB Cluster 上传大量未变化数据。
      */
     private _uploadDirtyRange() {
         const startIndex = this._dirtyStartIndex;
@@ -213,20 +214,44 @@ export class UniformBufferCluster {
         if (startIndex === -1)
             return;
 
-        for (let i = startIndex; i <= endIndex; i++) {
-            if (!this._needUpload[i])
-                continue;
+        const need = this._needUpload;
+        const blocks = this._blocks;
+        const blockSize = this._blockSize;
+        const maxGap = 4;
 
-            this._needUpload[i] = false;
-            this._blocks[i]?.updateOver();
+        let segStart = -1;
+        let segEnd = -1;
+        let gap = 0;
+
+        for (let i = startIndex; i <= endIndex; i++) {
+            if (need[i]) {
+                need[i] = false;
+                blocks[i]?.updateOver();
+                if (segStart === -1)
+                    segStart = i;
+                segEnd = i;
+                gap = 0;
+            } else if (segStart !== -1) {
+                gap++;
+                if (gap > maxGap) {
+                    const offset = segStart * blockSize;
+                    const size = (segEnd - segStart + 1) * blockSize;
+                    this.manager.writeBuffer(this.buffer, this.data, offset, size);
+                    segStart = -1;
+                    segEnd = -1;
+                    gap = 0;
+                }
+            }
+        }
+
+        if (segStart !== -1) {
+            const offset = segStart * blockSize;
+            const size = (segEnd - segStart + 1) * blockSize;
+            this.manager.writeBuffer(this.buffer, this.data, offset, size);
         }
 
         this._dirtyStartIndex = -1;
         this._dirtyEndIndex = -1;
-
-        const offset = startIndex * this._blockSize;
-        const size = (endIndex - startIndex + 1) * this._blockSize;
-        this.manager.writeBuffer(this.buffer, this.data, offset, size);
     }
 
     /** 脏块被释放时重新计算边界，避免仅剩失效边界时产生无意义上传。 */

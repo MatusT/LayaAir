@@ -109,9 +109,26 @@ export abstract class UniformBufferWriter {
     }
     /** @internal */
     _writeArrayBuffer(uniform: UniformLayoutItem, value: Float32Array) {
-        let n = uniform.arrayLength, size = uniform.size, stride = uniform.alignStride;
-        for (let i = 0; i < n; i++)
-            uniform.view.set(value.subarray(i * size, (i + 1) * size), i * stride);
+        const n = uniform.arrayLength, size = uniform.size, stride = uniform.alignStride;
+        const dst = uniform.view;
+        if (size === stride) {
+            const count = n * size;
+            if (value.length === count) {
+                dst.set(value);
+            } else if (value.length < count) {
+                dst.set(value);
+            } else {
+                dst.set(value.subarray(0, count));
+            }
+        } else {
+            for (let i = 0; i < n; i++) {
+                const sBase = i * size;
+                const dBase = i * stride;
+                for (let k = 0; k < size; k++) {
+                    dst[dBase + k] = value[sBase + k];
+                }
+            }
+        }
         this._dirty();
     }
 
