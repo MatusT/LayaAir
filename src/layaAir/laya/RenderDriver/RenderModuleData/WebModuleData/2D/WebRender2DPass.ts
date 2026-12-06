@@ -418,7 +418,7 @@ export class WebRender2DPass implements IRender2DPass {
             if (lastRenderType === struct.renderType)
                continue;
 
-            if (i - batchStart > 1 || (elementArray[batchStart].geometry as any)?._computeSpine || (elementArray[batchStart].geometry as any)?._trail2D)
+            if (i - batchStart > 1 || (elementArray[batchStart] as any)._gpuQuad || (elementArray[batchStart].geometry as any)?._computeSpine || (elementArray[batchStart].geometry as any)?._trail2D)
                this.getBatchProvider(lastRenderType).batch(list, batchStart, i - 1, allowReorder);
             else
                list.add(elementArray[batchStart]);
@@ -427,7 +427,7 @@ export class WebRender2DPass implements IRender2DPass {
             lastRenderType = struct.renderType;
          }
 
-         if (groupEnd - batchStart > 0 || (elementArray[batchStart].geometry as any)?._computeSpine || (elementArray[batchStart].geometry as any)?._trail2D)
+         if (groupEnd - batchStart > 0 || (elementArray[batchStart] as any)._gpuQuad || (elementArray[batchStart].geometry as any)?._computeSpine || (elementArray[batchStart].geometry as any)?._trail2D)
             this.getBatchProvider(lastRenderType).batch(list, batchStart, groupEnd, allowReorder);
          else
             list.add(elementArray[batchStart]);

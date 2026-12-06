@@ -23,6 +23,7 @@ import { IPrimitiveRenderElement2D } from "../../../DriverDesign/2DRenderPass/IR
 import { WebGraphicsRenderUnit, WebGraphicsRenderUnitPool } from "./WebGraphicsOp2DRuntimeBuffers";
 import { WebRenderStruct2D } from "./WebRenderStruct2D";
 import { Vector4 } from "../../../../maths/Vector4";
+import { WebGPUQuadComputeBatch, type GPUQuadUnit } from "./WebGPUQuadComputeBatch";
 
 /** @internal Fixed-payload Web implementation used by the Graphics SingleQuad mode. */
 export class WebSingleQuadPrimitiveData {
@@ -31,6 +32,7 @@ export class WebSingleQuadPrimitiveData {
 	private _owner: WebRenderStruct2D = null;
 	private _handleControlFloat32: Float32Array = null;
 	private _unit: WebGraphicsRenderUnit = null;
+	private _gpuQuadUnit: GPUQuadUnit = null;
 	private _elements: IPrimitiveRenderElement2D[] = [];
 	private _texture: BaseTexture = null;
 	private _boundTexture: BaseTexture = null;
@@ -59,6 +61,10 @@ export class WebSingleQuadPrimitiveData {
 		this._float32 = new Float32Array(payloadBuffer);
 	}
 
+	get isGpuQuad(): boolean {
+		return this._gpuQuadUnit !== null;
+	}
+
 	setOwner(owner: WebRenderStruct2D): void {
 		if (owner)
 			this._owner = owner;
@@ -72,6 +78,18 @@ export class WebSingleQuadPrimitiveData {
 		this._subShader = subShader || null;
 		this._materialShaderData = shaderData || null;
 		this._useSpriteState = useSpriteState;
+		if (this._gpuQuadUnit) {
+			if (this._materialShaderData) {
+				this._releaseUnit();
+				if (this._active)
+					this.sync(this._texture);
+				return;
+			}
+			this._gpuQuadUnit.element.subShader = this._subShader;
+			if (this._active && this._hasBoundTextureState)
+				this._syncRenderStateOnly();
+			return;
+		}
 		let unit = this._unit;
 		if (!unit)
 			return;
@@ -96,7 +114,14 @@ export class WebSingleQuadPrimitiveData {
 			this._owner.renderElements = this._elements;
 			return true;
 		}
-		if (!this._ensureUnit())
+		const useGpu = WebGPUQuadComputeBatch.isAvailable()
+			&& !this._materialShaderData
+			&& (kind === GraphicsSingleQuadKind.TextureQuad || kind === GraphicsSingleQuadKind.SolidQuad);
+		if (useGpu && this._unit)
+			this._releaseUnit();
+		else if (!useGpu && this._gpuQuadUnit)
+			this._releaseUnit();
+		if (!this._ensureUnit(useGpu))
 			return false;
 		let internalTexture = this._texture ? this._texture._texture : null;
 		if (!this._hasBoundTextureState || this._boundTexture !== this._texture
@@ -113,7 +138,7 @@ export class WebSingleQuadPrimitiveData {
 
 	/** Refresh geometry after renderer-control inputs such as owner size change. */
 	refreshInputGeometry(): void {
-		if (!this._active || !this._unit)
+		if (!this._active || (!this._unit && !this._gpuQuadUnit))
 			return;
 		this._publishGeometry(this._writeVertices(this._owner.renderMatrix, this._owner.globalAlpha));
 	}
@@ -126,6 +151,8 @@ export class WebSingleQuadPrimitiveData {
 	}
 
 	updateTransform(matrix: Matrix, globalAlpha: number, writeAlpha: boolean = true): void {
+		if (this._gpuQuadUnit)
+			return; // GPU compute shader reads owner.renderMatrix and owner.globalAlpha live!
 		if (!this._active || !this._unit || !this._geometryVisible)
 			return;
 		let data = this._unit.vertexViews[0]._getData();
@@ -165,6 +192,8 @@ export class WebSingleQuadPrimitiveData {
 	}
 
 	updateGlobalAlpha(globalAlpha: number): void {
+		if (this._gpuQuadUnit)
+			return;
 		if (!this._active || !this._unit || !this._geometryVisible)
 			return;
 		let data = this._unit.vertexViews[0]._getData();
@@ -187,7 +216,15 @@ export class WebSingleQuadPrimitiveData {
 		this._geometryVisible = false;
 	}
 
-	private _ensureUnit(): boolean {
+	private _ensureUnit(useGpu: boolean): boolean {
+		if (useGpu) {
+			if (this._gpuQuadUnit)
+				return true;
+			const gu = WebGPUQuadComputeBatch.takeUnit(this._owner, this._subShader);
+			this._gpuQuadUnit = gu;
+			this._elements[0] = gu.element;
+			return true;
+		}
 		if (this._unit)
 			return true;
 		let unit = WebGraphicsRenderUnitPool.take(4, 6, this._owner, this._subShader, this._materialShaderData);
@@ -207,6 +244,10 @@ export class WebSingleQuadPrimitiveData {
 	}
 
 	private _releaseUnit(): void {
+		if (this._gpuQuadUnit) {
+			WebGPUQuadComputeBatch.recoverUnit(this._gpuQuadUnit);
+			this._gpuQuadUnit = null;
+		}
 		if (this._unit)
 			WebGraphicsRenderUnitPool.recover(this._unit);
 		this._unit = null;
@@ -220,10 +261,10 @@ export class WebSingleQuadPrimitiveData {
 	}
 
 	private _syncTextureState(): void {
-		let unit = this._unit;
-		if (!unit)
+		const element = this._gpuQuadUnit ? this._gpuQuadUnit.element : this._unit?.element;
+		const shaderData = this._gpuQuadUnit ? this._gpuQuadUnit.primitiveShaderData : this._unit?.primitiveShaderData;
+		if (!element || !shaderData)
 			return;
-		let shaderData = unit.primitiveShaderData;
 		let texture = this._texture || Texture2D.whiteTexture;
 		let blendMode = this._int32[GraphicsSingleQuadPayloadField.BlendMode];
 		let fillTexture = this._int32[GraphicsSingleQuadPayloadField.Kind] === GraphicsSingleQuadKind.FillTexture;
@@ -234,9 +275,9 @@ export class WebSingleQuadPrimitiveData {
 		else
 			shaderData.setTexture(ShaderDefines2D.UNIFORM_SPRITETEXTURE, texture);
 		BlendModeHandler.setShaderData(blendMode as BlendMode, shaderData);
-		unit.element.renderStateIsBySprite = this._useSpriteState && blendMode === this._owner.blendMode;
-		unit.element.textureKey = state.textureKey;
-		unit.element.typeKey = state.typeKey;
+		element.renderStateIsBySprite = this._useSpriteState && blendMode === this._owner.blendMode;
+		element.textureKey = state.textureKey;
+		element.typeKey = state.typeKey;
 		this._boundTexture = this._texture;
 		this._boundInternalTexture = this._texture ? this._texture._texture : null;
 		this._boundKind = this._int32[GraphicsSingleQuadPayloadField.Kind];
@@ -246,19 +287,20 @@ export class WebSingleQuadPrimitiveData {
 	}
 
 	private _syncRenderStateOnly(): void {
-		let unit = this._unit;
-		if (!unit)
+		const element = this._gpuQuadUnit ? this._gpuQuadUnit.element : this._unit?.element;
+		const shaderData = this._gpuQuadUnit ? this._gpuQuadUnit.primitiveShaderData : this._unit?.primitiveShaderData;
+		if (!element || !shaderData)
 			return;
 		let blendMode = this._int32[GraphicsSingleQuadPayloadField.BlendMode];
 		let customMaterial = this._materialShaderData != null;
 		if (blendMode !== this._boundBlendMode || customMaterial !== this._boundCustomMaterial) {
-			let defineBits = unit.element.typeKey & ~((1 << ShaderDefines2D.TYPE_KEY_DEFINE_SHIFT) - 1);
-			unit.element.typeKey = defineBits | blendMode | (customMaterial ? ShaderDefines2D.TYPEKEY_CUSTOM_MATERIAL : 0);
-			BlendModeHandler.setShaderData(blendMode as BlendMode, unit.primitiveShaderData);
+			let defineBits = element.typeKey & ~((1 << ShaderDefines2D.TYPE_KEY_DEFINE_SHIFT) - 1);
+			element.typeKey = defineBits | blendMode | (customMaterial ? ShaderDefines2D.TYPEKEY_CUSTOM_MATERIAL : 0);
+			BlendModeHandler.setShaderData(blendMode as BlendMode, shaderData);
 			this._boundBlendMode = blendMode;
 			this._boundCustomMaterial = customMaterial;
 		}
-		unit.element.renderStateIsBySprite = this._useSpriteState && blendMode === this._owner.blendMode;
+		element.renderStateIsBySprite = this._useSpriteState && blendMode === this._owner.blendMode;
 	}
 
 	private _syncFillTextureRange(): void {
@@ -357,8 +399,38 @@ export class WebSingleQuadPrimitiveData {
 		let g = ((color >>> 8) & 0xff) / 255;
 		let b = ((color >>> 16) & 0xff) / 255;
 		let a = (color >>> 24) / 255;
-		let alpha = f32[GraphicsSingleQuadPayloadField.LocalAlpha] * globalAlpha;
+		let localAlpha = f32[GraphicsSingleQuadPayloadField.LocalAlpha];
+		let alpha = localAlpha * globalAlpha;
 		let hasMatrix = (flags & GraphicsSingleQuadFlag.HasLocalMatrix) !== 0;
+		if (this._gpuQuadUnit) {
+			const q = this._gpuQuadUnit.quad;
+			let x0 = x, y0 = y;
+			let x1 = x + width, y1 = y;
+			let x2 = x + width, y2 = y + height;
+			let x3 = x, y3 = y + height;
+			if (hasMatrix) {
+				const ma = f32[GraphicsSingleQuadPayloadField.MatrixA];
+				const mb = f32[GraphicsSingleQuadPayloadField.MatrixB];
+				const mc = f32[GraphicsSingleQuadPayloadField.MatrixC];
+				const md = f32[GraphicsSingleQuadPayloadField.MatrixD];
+				const mtx = f32[GraphicsSingleQuadPayloadField.MatrixTx];
+				const mty = f32[GraphicsSingleQuadPayloadField.MatrixTy];
+				let px = x0, py = y0; x0 = px * ma + py * mc + mtx; y0 = px * mb + py * md + mty;
+				px = x1; py = y1; x1 = px * ma + py * mc + mtx; y1 = px * mb + py * md + mty;
+				px = x2; py = y2; x2 = px * ma + py * mc + mtx; y2 = px * mb + py * md + mty;
+				px = x3; py = y3; x3 = px * ma + py * mc + mtx; y3 = px * mb + py * md + mty;
+			}
+			q.lx0 = x0; q.ly0 = y0; q.lx1 = x1; q.ly1 = y1;
+			q.lx2 = x2; q.ly2 = y2; q.lx3 = x3; q.ly3 = y3;
+			q.u0 = u0; q.v0 = v0; q.u1 = u1; q.v1 = v1;
+			q.u2 = u2; q.v2 = v2; q.u3 = u3; q.v3 = v3;
+			q.r = r; q.g = g; q.b = b; q.a = a;
+			q.localAlpha = localAlpha;
+			q.useTex = this._texture ? GRAPHICS_INFO_VERTEX_FLAG_ENABLED : GRAPHICS_INFO_VERTEX_FLAG_DISABLED;
+			q.texLayer = i32[GraphicsSingleQuadPayloadField.TextureLayer];
+			WebGPUQuadComputeBatch.updateStaticQuad(q);
+			return true;
+		}
 		let data = this._unit.vertexViews[0]._getData();
 		data.fill(0);
 		this._writeVertex(data, 0, x, y, u0, v0, r, g, b, a, alpha, hasMatrix, ownerMatrix);
@@ -372,7 +444,7 @@ export class WebSingleQuadPrimitiveData {
 	private _publishGeometry(visible: boolean): void {
 		this._geometryVisible = visible;
 		if (visible) {
-			this._elements[0] = this._unit.element;
+			this._elements[0] = this._gpuQuadUnit ? this._gpuQuadUnit.element : this._unit.element;
 			this._elements.length = 1;
 		}
 		else {

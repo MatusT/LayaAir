@@ -23,6 +23,7 @@ import type { IClipInfo } from "../../Design/2D/IRenderStruct2D";
 import { WebRender2DPass } from "./WebRender2DPass";
 import { WebGraphicsRenderUnit, type WebGraphicsBatchEntry } from "./WebGraphicsOp2DRuntimeBuffers";
 import { WebGraphicsCommandStreamDataHandle } from "./WebRenderDataHandle";
+import { WebGPUQuadComputeBatch } from "./WebGPUQuadComputeBatch";
 
 const _STEP_ = 1024;
 const DESTROYED_TEXTURE_CHECK_INTERVAL_MS = 5000;
@@ -379,6 +380,8 @@ export class WebGraphicsBatch implements IBatch2DProvider {
     }
 
     reset() {
+        if (WebGPUQuadComputeBatch.isAvailable())
+            WebGPUQuadComputeBatch.beginBatchFrame();
         this._buffer.clear();
         WebGraphicsBatch._pool.recover(this._merged);
         this._generation++;
@@ -576,8 +579,9 @@ export class WebGraphicsBatch implements IBatch2DProvider {
     }
 
     private _getRetainedTexture(head: IPrimitiveRenderElement2D, context: BaseBatchContext): BaseTexture {
-        if (!(head._graphicsBatchEntry instanceof WebGraphicsRenderUnit)
-            || !(context.primitiveSource._graphicsBatchEntry instanceof WebGraphicsRenderUnit)
+        const headIsUnit = head._graphicsBatchEntry instanceof WebGraphicsRenderUnit || !!(head as any)._gpuQuad;
+        const srcIsUnit = context.primitiveSource._graphicsBatchEntry instanceof WebGraphicsRenderUnit || !!(context.primitiveSource as any)._gpuQuad;
+        if (!headIsUnit || !srcIsUnit
             || (context.typeKey & (ShaderDefines2D.TYPEKEY_CUSTOM_MATERIAL | ShaderDefines2D.DEFINE_BIT_VERTEX_SIZE))
             || head.materialShaderData || head.subShader !== Shader2D.graphicsShader?.getSubShaderAt(0))
             return null;
@@ -679,16 +683,25 @@ export class WebGraphicsBatch implements IBatch2DProvider {
     }
 
     private merge(elementArray: Array<IPrimitiveRenderElement2D>, start: number, end: number, batchContext: BaseBatchContext, indice?: Int16Array): IPrimitiveRenderElement2D {
+        const head = elementArray[indice !== undefined ? indice[start] : start];
+        // WebGPU compute-expanded SingleQuad fast path: zero BatchBuffer.add / index copying!
+        if ((head as any)._gpuQuad) {
+            const staticBatchRenderElement = this._takeBatchElement(head, batchContext);
+            const batchedGeometry = staticBatchRenderElement.geometry;
+            if (this._retainElements)
+                batchedGeometry.clearRenderParams();
+            WebGPUQuadComputeBatch.emitBatch(batchedGeometry, elementArray, start, end, indice);
+            return staticBatchRenderElement;
+        }
+
         if (start === end) {
-            let element = elementArray[indice !== undefined ? indice[start] : start];
             // Route even single-element Graphics units through BatchBuffer so all 2D primitives share
             // one index buffer and VIStore._wholeIndex never needs to rebuild/upload for batched passes.
-            if (element._index == null) {
-                return element;
+            if (head._index == null) {
+                return head;
             }
         }
 
-        const head = elementArray[indice !== undefined ? indice[start] : start];
         const staticBatchRenderElement = this._takeBatchElement(head, batchContext);
         let batchedGeometry = staticBatchRenderElement.geometry;
         if (this._retainElements)

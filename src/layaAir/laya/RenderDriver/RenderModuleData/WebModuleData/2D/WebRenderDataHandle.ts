@@ -202,6 +202,18 @@ export class WebGraphicsSingleQuadDataHandle extends WebRender2DDataHandle imple
     }
 
     inheriteRenderData(context: IRenderContext2D): void {
+        if (this._singleQuadActive && this._singleQuadData.isGpuQuad) {
+            let singleQuadVersion = this._graphicsHandleUpdateInt32[GraphicsHandleUpdateField.SingleQuadVersion];
+            if (this._handledSingleQuadVersion !== singleQuadVersion) {
+                let inputFlags = this._graphicsHandleUpdateInt32[GraphicsHandleUpdateField.DirtyFlags];
+                if (inputFlags === GraphicsHandleDirtyFlag.None
+                    || (inputFlags & (GraphicsHandleDirtyFlag.OwnerSize | GraphicsHandleDirtyFlag.OpPayload)) !== 0)
+                    this._singleQuadData.refreshInputGeometry();
+                this._handledSingleQuadVersion = singleQuadVersion;
+                this._graphicsHandleUpdateInt32[GraphicsHandleUpdateField.DirtyFlags] &= ~SINGLE_QUAD_DIRTY_MASK;
+            }
+            return;
+        }
         let matrixVersion = this._owner.getRenderMatrixVersion();
         let globalAlpha = this._owner.globalAlpha;
         let singleQuadVersion = this._graphicsHandleUpdateInt32[GraphicsHandleUpdateField.SingleQuadVersion];
