@@ -173,7 +173,11 @@ export class Trail2DRender extends BaseRenderNode2D {
 
     private _initRender() {
         let renderElement = LayaGL.render2DRenderPassFactory.createRenderElement2D();
-        renderElement.geometry = this._trailFilter._trialGeometry._geometryElementOBj;
+        const trailGeo = this._trailFilter._trialGeometry;
+        if (typeof (LayaGL.renderEngine as any)?.getDevice === "function") {
+            trailGeo._skipIndividualUpload = true;
+        }
+        renderElement.geometry = trailGeo._geometryElementOBj;
         renderElement.value2DShaderData = this._spriteShaderData;
         renderElement.renderStateIsBySprite = false;
         renderElement.nodeCommonMap = this._getcommonUniformMap();

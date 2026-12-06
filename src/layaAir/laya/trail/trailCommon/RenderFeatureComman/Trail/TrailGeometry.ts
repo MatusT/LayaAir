@@ -1,4 +1,5 @@
 import { LayaGL } from "../../../../layagl/LayaGL";
+import { Trail2DBatch } from "../../../trail2D/batch/Trail2DBatch";
 import { Color } from "../../../../maths/Color";
 import { Gradient } from "../../../../maths/Gradient";
 import { Vector3 } from "../../../../maths/Vector3";
@@ -55,6 +56,8 @@ export class TrailGeometry {
     /**@internal */
     private _vertices2: Float32Array = null;
     /**@internal */
+    /** @internal WebGPU batched-2D mode: skip per-trail GPU VB uploads unless drawn unbatched. */
+    _skipIndividualUpload: boolean = false;
     private _vertexBuffer1: IVertexBuffer;
     /**@internal */
     private _vertexBuffer2: IVertexBuffer;
@@ -79,6 +82,7 @@ export class TrailGeometry {
 
     constructor() {
         this._geometryElementOBj = LayaGL.renderDeviceFactory.createRenderGeometryElement(MeshTopology.TriangleStrip, DrawType.DrawArray);
+        Trail2DBatch.registerGeometry(this._geometryElementOBj, this);
         //初始化_segementCount
         this._bufferState = LayaGL.renderDeviceFactory.createBufferState();
         this._geometryElementOBj.bufferState = this._bufferState;
@@ -145,8 +149,22 @@ export class TrailGeometry {
 
         this._endIndex = count;
         this._activeIndex = 0;
-        this._vertexBuffer1.setData(this._vertices1.buffer, 0, this._floatCountPerVertices1 * 2 * this._activeIndex * 4, this._floatCountPerVertices1 * 2 * count * 4);
-        this._vertexBuffer2.setData(this._vertices2.buffer, 0, this._floatCountPerVertices2 * 2 * this._activeIndex * 4, this._floatCountPerVertices2 * 2 * count * 4);
+        if (!this._skipIndividualUpload) {
+            this._vertexBuffer1.setData(this._vertices1.buffer, 0, this._floatCountPerVertices1 * 2 * this._activeIndex * 4, this._floatCountPerVertices1 * 2 * count * 4);
+            this._vertexBuffer2.setData(this._vertices2.buffer, 0, this._floatCountPerVertices2 * 2 * this._activeIndex * 4, this._floatCountPerVertices2 * 2 * count * 4);
+        }
+    }
+
+    /** @internal Flush CPU trail buffers to individual GPU VBs when a trail renders unbatched. */
+    _flushIndividualUpload(): void {
+        const count = this._endIndex - this._activeIndex;
+        if (count <= 0) return;
+        const off1 = this._floatCountPerVertices1 * 2 * this._activeIndex * 4;
+        const len1 = this._floatCountPerVertices1 * 2 * count * 4;
+        this._vertexBuffer1.setData(this._vertices1.buffer, off1, off1, len1);
+        const off2 = this._floatCountPerVertices2 * 2 * this._activeIndex * 4;
+        const len2 = this._floatCountPerVertices2 * 2 * count * 4;
+        this._vertexBuffer2.setData(this._vertices2.buffer, off2, off2, len2);
     }
 
     // /**
@@ -288,7 +306,9 @@ export class TrailGeometry {
         this._disappearBoundsMode = true;
 
         var floatCount: number = this._floatCountPerVertices1 * 2;
-        this._vertexBuffer1.setData(this._vertices1.buffer, vertexOffset * 4, vertexOffset * 4, floatCount * 4);
+        if (!this._skipIndividualUpload) {
+            this._vertexBuffer1.setData(this._vertices1.buffer, vertexOffset * 4, vertexOffset * 4, floatCount * 4);
+        }
     }
 
     /**
@@ -376,7 +396,9 @@ export class TrailGeometry {
         //     this._disappearBoundsMode = false;
         // }
         var offset: number = this._activeIndex * stride;
-        this._vertexBuffer2.setData(this._vertices2.buffer, offset * 4, offset * 4, (vertexCount * stride - offset) * 4);
+        if (!this._skipIndividualUpload) {
+            this._vertexBuffer2.setData(this._vertices2.buffer, offset * 4, offset * 4, (vertexCount * stride - offset) * 4);
+        }
     }
 
 
